@@ -147,15 +147,8 @@ static EMPTY_BUFFER_READ_WRITE: GpuTestConfiguration = GpuTestConfiguration::new
         test_empty_buffer_range_with_usage(&ctx, 0, "zero-sized buffer", usage).await;
     });
 
-/// Reads back new contents through the same `MAP_READ` buffer many times,
-/// written both by a command buffer and by `Queue::write_buffer`.
-///
-/// The device's writes must be visible to the host once the mapping
-/// completes, which on Vulkan needs a barrier to the host stage at the end of
-/// the submission that wrote the buffer (#9306). Without it, a read can return
-/// the previous iteration's contents, but only on some hardware (for example
-/// unified-memory GPUs) and only occasionally, so this test cannot catch a
-/// regression on every adapter.
+/// Reused `MAP_READ` buffer must show the latest writes (#9306). Only fails
+/// intermittently, on some hardware.
 #[apply(gpu_test!)]
 static MAP_READ_REUSED_BUFFER: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(TestParameters::default())
@@ -180,7 +173,6 @@ static MAP_READ_REUSED_BUFFER: GpuTestConfiguration = GpuTestConfiguration::new(
         for iteration in 1..=ITERATIONS {
             let expected = vec![iteration; WORDS];
             if iteration % 2 == 0 {
-                // Written by a copy in a command buffer.
                 ctx.queue
                     .write_buffer(&source, 0, bytemuck::cast_slice(&expected));
                 let mut encoder = ctx
@@ -189,7 +181,6 @@ static MAP_READ_REUSED_BUFFER: GpuTestConfiguration = GpuTestConfiguration::new(
                 encoder.copy_buffer_to_buffer(&source, 0, &readback, 0, size);
                 ctx.queue.submit([encoder.finish()]);
             } else {
-                // Written by the queue's pending writes.
                 ctx.queue
                     .write_buffer(&readback, 0, bytemuck::cast_slice(&expected));
             }

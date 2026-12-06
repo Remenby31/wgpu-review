@@ -862,20 +862,8 @@ impl<'a> PendingSubmission<'a> {
     }
 }
 
-/// Move every buffer in `buffers` that has [`MAP_READ`] usage into the
-/// [`MAP_READ`] state, and return the transitions this takes.
-///
-/// The caller must record the transitions after the commands that used the
-/// buffers, in the same submission. A mapping waits for the submission that
-/// last used the buffer, so these transitions are what make that
-/// submission's writes visible to the host before the buffer is mapped. On
-/// Vulkan, waiting on the submission's fence is not enough: the fence's
-/// memory dependency only covers device accesses, so host reads of device
-/// writes need a barrier to `VK_PIPELINE_STAGE_HOST_BIT` with
-/// `VK_ACCESS_HOST_READ_BIT`, which is what the transition to `MAP_READ`
-/// records.
-///
-/// [`MAP_READ`]: wgt::BufferUses::MAP_READ
+/// Transitions `MAP_READ` buffers to `MAP_READ`; record them at the end of the same submission.
+/// A fence wait alone doesn't make device writes visible to the host on Vulkan (#9306).
 fn transition_to_map_read<'a>(
     trackers: &mut track::DeviceTracker,
     buffers: impl Iterator<Item = &'a Arc<Buffer>>,
@@ -900,8 +888,7 @@ fn record_map_read_transitions(
     let barriers = transitions
         .iter()
         .filter_map(|(buffer, usage)| {
-            // A buffer written by pending writes may have been destroyed
-            // since, in which case there is nothing to make visible.
+            // May have been destroyed since the write.
             Some(hal::BufferBarrier {
                 buffer: buffer.raw(snatch_guard)?,
                 usage: usage.clone(),
