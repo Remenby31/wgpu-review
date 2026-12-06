@@ -993,8 +993,11 @@ impl Buffer {
         // - `Some(0)`, if we have a queue and there is no submission to wait for.
         // - `None`, if we don't have a queue.
         //
-        // TODO(https://github.com/gfx-rs/wgpu/issues/9306): we are ignoring the transition
-        // here, I think we need to add a barrier at the end of the submission
+        // We can ignore the transition here. A `MAP_READ` buffer is already in the
+        // `MAP_READ` state: every submission that uses it transitions it there at its
+        // end (see `transition_to_map_read`), which makes its writes visible to the
+        // host by the time the submission completes. For `MAP_WRITE`, the host only
+        // writes, and a submission makes host writes visible to the device by itself.
         device
             .trackers
             .lock()

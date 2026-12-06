@@ -862,6 +862,57 @@ impl<'a> PendingSubmission<'a> {
     }
 }
 
+/// Move every buffer in `buffers` that has [`MAP_READ`] usage into the
+/// [`MAP_READ`] state, and return the transitions this takes.
+///
+/// The caller must record the transitions after the commands that used the
+/// buffers, in the same submission. A mapping waits for the submission that
+/// last used the buffer, so these transitions are what make that
+/// submission's writes visible to the host before the buffer is mapped. On
+/// Vulkan, waiting on the submission's fence is not enough: the fence's
+/// memory dependency only covers device accesses, so host reads of device
+/// writes need a barrier to `VK_PIPELINE_STAGE_HOST_BIT` with
+/// `VK_ACCESS_HOST_READ_BIT`, which is what the transition to `MAP_READ`
+/// records.
+///
+/// [`MAP_READ`]: wgt::BufferUses::MAP_READ
+fn transition_to_map_read<'a>(
+    trackers: &mut track::DeviceTracker,
+    buffers: impl Iterator<Item = &'a Arc<Buffer>>,
+) -> Vec<(Arc<Buffer>, hal::StateTransition<wgt::BufferUses>)> {
+    buffers
+        .filter(|buffer| buffer.usage.contains(wgt::BufferUsages::MAP_READ))
+        .filter_map(|buffer| {
+            let transition = trackers
+                .buffers
+                .set_single(buffer, wgt::BufferUses::MAP_READ)?;
+            Some((buffer.clone(), transition.usage))
+        })
+        .collect()
+}
+
+/// Record the transitions returned by [`transition_to_map_read`].
+fn record_map_read_transitions(
+    encoder: &mut dyn hal::DynCommandEncoder,
+    transitions: &[(Arc<Buffer>, hal::StateTransition<wgt::BufferUses>)],
+    snatch_guard: &SnatchGuard,
+) {
+    let barriers = transitions
+        .iter()
+        .filter_map(|(buffer, usage)| {
+            // A buffer written by pending writes may have been destroyed
+            // since, in which case there is nothing to make visible.
+            Some(hal::BufferBarrier {
+                buffer: buffer.raw(snatch_guard)?,
+                usage: usage.clone(),
+            })
+        })
+        .collect::<Vec<_>>();
+    if !barriers.is_empty() {
+        unsafe { encoder.transition_buffers(&barriers) };
+    }
+}
+
 //TODO: move out common parts of write_xxx.
 
 impl Queue {
@@ -1816,7 +1867,15 @@ impl Queue {
                         break 'error Err(e.into());
                     }
 
-                    if !depth_slice_discards.is_empty() || !used_surface_textures.is_empty() {
+                    let map_read_transitions = transition_to_map_read(
+                        &mut trackers,
+                        baked.trackers.buffers.used_resources(),
+                    );
+
+                    if !depth_slice_discards.is_empty()
+                        || !used_surface_textures.is_empty()
+                        || !map_read_transitions.is_empty()
+                    {
                         if let Err(e) = baked.encoder.open_pass(hal_label(
                             Some("(wgpu internal) Finalize"),
                             self.device.instance_flags,
@@ -1848,6 +1907,11 @@ impl Queue {
                         unsafe {
                             baked.encoder.raw.transition_textures(&texture_barriers);
                         };
+                        record_map_read_transitions(
+                            baked.encoder.raw.as_mut(),
+                            &map_read_transitions,
+                            &submission.snatch_guard,
+                        );
                         if let Err(e) = baked.encoder.close() {
                             break 'error Err(e.into());
                         }
@@ -2051,6 +2115,19 @@ impl Queue {
                     .command_encoder
                     .transition_textures(&texture_barriers);
             };
+        }
+
+        if pending_writes.is_recording {
+            let pending_writes = &mut *pending_writes;
+            let map_read_transitions = transition_to_map_read(
+                &mut self.device.trackers.lock(),
+                pending_writes.dst_buffers.values(),
+            );
+            record_map_read_transitions(
+                pending_writes.command_encoder.as_mut(),
+                &map_read_transitions,
+                &snatch_guard,
+            );
         }
 
         match pending_writes.pre_submit(

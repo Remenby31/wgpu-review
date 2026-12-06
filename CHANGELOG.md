@@ -42,6 +42,12 @@ Bottom level categories:
 
 ## Unreleased
 
+### Bug Fixes
+
+#### General
+
+- Fix `Buffer::map_async` sometimes returning a reused buffer's previous contents on Vulkan (seen on NVIDIA GB10), by recording the transition to `MAP_READ` at the end of the submission. By @Remenby31 in [#PR_NUMBER](https://github.com/gfx-rs/wgpu/pull/PR_NUMBER).
+
 ## v31.0.1 (2026-12-04)
 
 ### Bug Fixes
